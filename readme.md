@@ -89,53 +89,21 @@ project/
 └── .gitignore                 # Git ignore configuration
 ```
 
-> Replace the example file names above with the actual filenames in your repository if they differ.
 
-## ⚙️ Installation
+### **Usage**
+Run the Streamlit app to interact with the tool:
 
-1. Clone the repository
-   git clone https://github.com/satejwani/Table-Extraction.git
-   cd Table-Extraction
-
-2. Install Python dependencies
-   pip install -r requirements.txt
-
-3. Install system dependencies
-   - Tesseract OCR:
-     - macOS: brew install tesseract
-     - Ubuntu/Debian: sudo apt-get install tesseract-ocr
-   - If you plan to extract tables from PDFs with Camelot or tabula-py, you may need:
-     - Java (for tabula)
-     - ghostscript or poppler (for PDF rendering)
-     - See Camelot/tabula-py docs for details
-
-4. (Optional) Configure Tesseract path if not in PATH:
-   - On Windows: set pytesseract.pytesseract.tesseract_cmd to your Tesseract exe path in code or environment.
-
-## ▶️ Usage
-
-Command-line (image or PDF -> CSV):
-python table_extraction.py --input path/to/file.jpg --output outputs/result.csv
-
-Batch folder:
-python table_extraction.py --input_dir sample_inputs/ --output_dir outputs/
-
-Start the optional web UI:
-python app.py
-Open http://127.0.0.1:5000/ in your browser to upload files and extract tables interactively.
-
-Example flags (may vary by implementation):
---input        Path to image or PDF file
---output       Path to output file (CSV/JSON/XLSX)
---format       Output format: csv | json | xlsx
---show_debug   Show intermediate images (detected table boxes, cell boundaries)
-
-(Adjust the commands to match the actual CLI options implemented in your repository.)
+```bash
+streamlit run src/streamlit_app.py
+```
 
 ## 🧩 Notes & Tips
 - OCR quality depends heavily on image quality and preprocessing (deskewing, denoising, thresholding).
 - For native PDFs, prefer Camelot/tabula-py as they can read table structures more reliably than OCR.
 - Tune OpenCV table-detection parameters (line detection, morphology) for different document styles.
+
+### **Contributions**
+Contributions are welcome! Please fork the repository and submit a pull request with your improvements or new features.
 
 ## 📜 License
 MIT License
