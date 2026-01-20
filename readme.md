@@ -109,4 +109,8 @@ Contributions are welcome! Please fork the repository and submit a pull request 
 MIT License
 
 ## 👨‍💻 Author
+<<<<<<< HEAD
 Satej
+=======
+Satej
+>>>>>>> 2160fd1c622b0e329e7826c294bb93caed5f8489
