@@ -16,7 +16,7 @@ class TableDetector:
     
     def __init__(
         self,
-        confidence: float = 0.50,
+        confidence: float = 0.25,  # REDUCED from 0.50 to detect more tables
         iou_threshold: float = 0.45
     ) -> None:
         """
@@ -32,13 +32,15 @@ class TableDetector:
         self.min_conf = confidence
         self.iou = iou_threshold
 
-    def detect(self, image_path: Union[str, Path], return_all: bool = True) -> Optional[np.ndarray]:
+    def detect(self, image_path: Union[str, Path], return_all: bool = True, expand_boxes: bool = True, expand_pixels: int = 10) -> Optional[np.ndarray]:
         """
         Detect tables in the given image.
         
         Args:
             image_path: Path to the input image
             return_all: If True, return all detected tables. If False, return only the largest.
+            expand_boxes: If True, expand detected boxes by expand_pixels
+            expand_pixels: Number of pixels to expand boxes on each side
             
         Returns:
             Array of bounding box coordinates or None if no tables detected
@@ -47,6 +49,11 @@ class TableDetector:
         if results and len(results[0].boxes) > 0:
             print(f'Detected {len(results[0].boxes)} table(s)')
             boxes = results[0].boxes.xyxy.numpy()
+            
+            # Expand boxes if requested
+            if expand_boxes:
+                boxes = self._expand_boxes(boxes, expand_pixels, image_path)
+            
             cord = self.merge_boxes(boxes)
             print(f'After merging: {len(cord)} table(s)')
             
@@ -62,6 +69,36 @@ class TableDetector:
                 return [sorted_cords[0]]
         
         return []
+
+    def _expand_boxes(self, boxes: np.ndarray, pixels: int, image_path: Union[str, Path]) -> np.ndarray:
+        """
+        Expand bounding boxes by specified pixels to capture table edges.
+        
+        Args:
+            boxes: Array of bounding box coordinates
+            pixels: Number of pixels to expand on each side
+            image_path: Path to image to get dimensions
+            
+        Returns:
+            Expanded bounding boxes
+        """
+        from PIL import Image
+        
+        # Get image dimensions
+        with Image.open(image_path) as img:
+            img_width, img_height = img.size
+        
+        expanded_boxes = []
+        for box in boxes:
+            expanded_box = [
+                max(0, box[0] - pixels),  # x1
+                max(0, box[1] - pixels),  # y1
+                min(img_width, box[2] + pixels),  # x2
+                min(img_height, box[3] + pixels)  # y2
+            ]
+            expanded_boxes.append(expanded_box)
+        
+        return np.array(expanded_boxes)
 
     def merge_boxes(self, boxes: np.ndarray, overlap_threshold: float = 35) -> np.ndarray:
         """
@@ -93,11 +130,8 @@ class TableDetector:
             for i, merged_box in enumerate(merged_boxes):
                 iou = self._calculate_overlap(box, merged_box)
                 if iou > overlap_threshold:
-                    # Keep the larger box
-                    box_area = (box[2] - box[0]) * (box[3] - box[1])
-                    merged_area = (merged_box[2] - merged_box[0]) * (merged_box[3] - merged_box[1])
-                    if box_area > merged_area:
-                        merged_boxes[i] = box
+                    # CHANGED: Merge boxes by taking union instead of keeping larger
+                    merged_boxes[i] = self._union_boxes(box, merged_box)
                     overlap_found = True
                     break
                     
@@ -105,6 +139,24 @@ class TableDetector:
                 merged_boxes.append(box)
         
         return np.array(merged_boxes).astype(int)
+
+    def _union_boxes(self, box1: np.ndarray, box2: np.ndarray) -> np.ndarray:
+        """
+        Create union of two boxes (take minimum x1,y1 and maximum x2,y2).
+        
+        Args:
+            box1: First bounding box
+            box2: Second bounding box
+            
+        Returns:
+            Union bounding box
+        """
+        return np.array([
+            min(box1[0], box2[0]),  # x1
+            min(box1[1], box2[1]),  # y1
+            max(box1[2], box2[2]),  # x2
+            max(box1[3], box2[3])   # y2
+        ])
 
     @staticmethod
     def _calculate_overlap(box1: np.ndarray, box2: np.ndarray) -> float:

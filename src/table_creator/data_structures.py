@@ -100,8 +100,8 @@ class TableStructure:
         
         return (overlap / min_height * 100) if min_height > 0 else 0
 
-    def _is_vertically_aligned(self, bbox, table_row, threshold=0.3):
-        """Check if bbox is vertically aligned with table row."""
+    def _is_vertically_aligned(self, bbox, table_row, threshold=0.5):
+        """Check if bbox is vertically aligned with table row - IMPROVED"""
         bbox_center_y = (bbox[1] + bbox[3]) / 2
         row_center_y = (table_row.min_y + table_row.max_y) / 2
         
@@ -109,10 +109,24 @@ class TableStructure:
         row_height = table_row.max_y - table_row.min_y
         avg_height = (bbox_height + row_height) / 2
         
+        # More lenient alignment check
         return abs(bbox_center_y - row_center_y) < (avg_height * threshold)
 
+    def _is_within_row_bounds(self, bbox, table_row, expansion_factor=0.8):
+        """Check if bbox falls within expanded row bounds - NEW METHOD"""
+        row_height = table_row.max_y - table_row.min_y
+        expansion = row_height * expansion_factor
+        
+        # Expand row bounds
+        expanded_min_y = table_row.min_y - expansion
+        expanded_max_y = table_row.max_y + expansion
+        
+        # Check if bbox center is within expanded bounds
+        bbox_center_y = (bbox[1] + bbox[3]) / 2
+        return expanded_min_y <= bbox_center_y <= expanded_max_y
+
     def _process_column(self, column_name: str, df: pd.DataFrame) -> None:
-        """Process additional columns and align with existing rows."""
+        """Process additional columns and align with existing rows - IMPROVED"""
         for _, row in df.iterrows():
             text = str(row['text'])
             bbox = row['boundingBox']
@@ -122,33 +136,45 @@ class TableStructure:
             
             # Find best matching row
             for idx, table_row in enumerate(self.rows):
+                score = 0
+                
                 # Calculate vertical overlap
                 v_overlap = self._calculate_vertical_overlap(bbox, table_row)
+                score += v_overlap * 2  # Weight overlap heavily
                 
                 # Check vertical alignment
-                is_aligned = self._is_vertically_aligned(bbox, table_row)
+                if self._is_vertically_aligned(bbox, table_row):
+                    score += 60  # High bonus for alignment
                 
-                # Calculate combined score
-                score = v_overlap
-                if is_aligned:
-                    score += 50  # Bonus for being aligned
+                # Check if within expanded row bounds
+                if self._is_within_row_bounds(bbox, table_row):
+                    score += 40  # Bonus for being within bounds
                 
-                # Check if bbox is between this row and next
-                if idx < len(self.rows) - 1:
-                    next_row = self.rows[idx + 1]
-                    if table_row.max_y <= bbox[1] < next_row.min_y:
-                        # Falls between rows - check which is closer
-                        dist_to_current = bbox[1] - table_row.max_y
-                        dist_to_next = next_row.min_y - bbox[3]
-                        if dist_to_current < dist_to_next:
-                            score += 30  # Closer to current row
+                # Check proximity to existing row
+                bbox_center_y = (bbox[1] + bbox[3]) / 2
+                row_center_y = (table_row.min_y + table_row.max_y) / 2
+                row_height = table_row.max_y - table_row.min_y
+                
+                vertical_distance = abs(bbox_center_y - row_center_y)
+                if vertical_distance < row_height * 0.3:
+                    score += 50  # Very close vertically
+                elif vertical_distance < row_height * 0.6:
+                    score += 30  # Moderately close
+                elif vertical_distance < row_height:
+                    score += 15  # Within one row height
+                
+                # Penalize if bbox is far below or above
+                if bbox[1] > table_row.max_y + row_height:
+                    score -= 20
+                elif bbox[3] < table_row.min_y - row_height:
+                    score -= 20
                 
                 if score > best_score:
                     best_score = score
                     best_match = idx
             
-            # IMPROVED: More lenient matching threshold
-            if best_match is not None and best_score > 3:
+            # IMPROVED: More lenient matching threshold - reduced from 3 to allow more matches
+            if best_match is not None and best_score > 10:
                 self._update_row(best_match, column_name, text, bbox)
             elif bbox[1] < self.rows[0].min_y:
                 # Before first row
@@ -188,8 +214,25 @@ class TableStructure:
         return (intersection / min_area * 100) if min_area > 0 else 0
 
     def _update_row(self, idx: int, column_name: str, text: str, bbox: List[int]) -> None:
-        """Update existing row with new cell data."""
-        self.rows[idx].cells[column_name] = TableCell(text, bbox, column_name)
+        """Update existing row with new cell data - IMPROVED to handle multi-line cells"""
+        # Check if this column already has data in this row
+        if column_name in self.rows[idx].cells:
+            # Append to existing cell (multi-line handling)
+            existing_cell = self.rows[idx].cells[column_name]
+            self.rows[idx].cells[column_name] = TableCell(
+                existing_cell.value + ' ' + text,
+                [
+                    min(existing_cell.bbox[0], bbox[0]),
+                    min(existing_cell.bbox[1], bbox[1]),
+                    max(existing_cell.bbox[2], bbox[2]),
+                    max(existing_cell.bbox[3], bbox[3])
+                ],
+                column_name
+            )
+        else:
+            self.rows[idx].cells[column_name] = TableCell(text, bbox, column_name)
+        
+        # Update row bounds
         self.rows[idx].min_x = min(self.rows[idx].min_x, bbox[0])
         self.rows[idx].max_x = max(self.rows[idx].max_x, bbox[2])
         self.rows[idx].min_y = min(self.rows[idx].min_y, bbox[1])
