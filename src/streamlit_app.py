@@ -7,6 +7,51 @@ import cv2
 import numpy as np
 import tempfile
 import traceback
+import pandas as pd
+from datetime import datetime
+from pathlib import Path
+
+def convert_pdf_to_images(pdf_path: str, dpi: int = 200) -> list:
+    """
+    Convert every page of a PDF to a PIL Image.
+    Tries pdf2image (poppler) first; falls back to PyMuPDF (fitz) if unavailable.
+
+    Args:
+        pdf_path: Path to the PDF file
+        dpi: Resolution for rasterisation (higher = better OCR, slower)
+
+    Returns:
+        List of PIL Images, one per page
+    """
+    # ── Attempt 1: pdf2image (requires poppler) ──────────────────────────────
+    try:
+        from pdf2image import convert_from_path
+        images = convert_from_path(pdf_path, dpi=dpi)
+        return images
+    except Exception:
+        pass
+
+    # ── Attempt 2: PyMuPDF ───────────────────────────────────────────────────
+    try:
+        import fitz  # PyMuPDF
+        doc = fitz.open(pdf_path)
+        images = []
+        zoom = dpi / 72  # 72 is PDF default DPI
+        mat = fitz.Matrix(zoom, zoom)
+        for page in doc:
+            pix = page.get_pixmap(matrix=mat, alpha=False)
+            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+            images.append(img)
+        doc.close()
+        return images
+    except Exception:
+        pass
+
+    raise RuntimeError(
+        "Cannot convert PDF — please install pdf2image+poppler or PyMuPDF.\n"
+        "  pip install pdf2image pymupdf"
+    )
+
 
 # Load models only once
 if 'tab_ext' not in st.session_state:
@@ -16,6 +61,48 @@ if 'tab_ext' not in st.session_state:
 
 def process_image(imgpath):
     return st.session_state.tab_ext.detect(imgpath)
+
+
+def save_tables_to_excel(table_data: list, source_filename: str) -> str:
+    """
+    Automatically save all extracted tables to an Excel file in the project outputs directory.
+    Each table gets two sheets: Raw Data and Enhanced Data.
+
+    Args:
+        table_data: List of (raw_df, enhanced_df) tuples from the extractor
+        source_filename: Original uploaded filename (used to name the output file)
+
+    Returns:
+        Full path to the saved Excel file
+    """
+    # Create outputs directory next to this script
+    outputs_dir = Path(__file__).parent / "outputs"
+    outputs_dir.mkdir(exist_ok=True)
+
+    # Use the source image filename as the Excel filename
+    base_name = Path(source_filename).stem
+    excel_path = outputs_dir / f"{base_name}.xlsx"
+
+    with pd.ExcelWriter(excel_path, engine="openpyxl") as writer:
+        for idx, (raw_df, enhanced_df) in enumerate(table_data):
+            table_num = idx + 1
+
+            # Drop internal coordinate columns before saving
+            coord_cols = ["row_min_x", "row_max_x", "row_min_y", "row_max_y"]
+
+            raw_export = raw_df.drop(
+                columns=[c for c in coord_cols if c in raw_df.columns],
+                errors="ignore"
+            )
+            enhanced_export = enhanced_df.drop(
+                columns=[c for c in coord_cols if c in enhanced_df.columns],
+                errors="ignore"
+            )
+
+            raw_export.to_excel(writer, sheet_name=f"Table{table_num}_Raw", index=False)
+            enhanced_export.to_excel(writer, sheet_name=f"Table{table_num}_Enhanced", index=False)
+
+    return str(excel_path)
 
 def draw_bounding_boxes(image, bboxes):
     """Draw multiple bounding boxes on the image with labels"""
@@ -49,279 +136,133 @@ def draw_bounding_boxes(image, bboxes):
     return Image.fromarray(img_array)
 
 
-# Set page config
+# ── Page config ───────────────────────────────────────────────────────────────
 st.set_page_config(
-    page_title="Table Extraction Tool",
-    layout="wide",
-    initial_sidebar_state="expanded"
+    page_title="Advanced Table Detection and OCR",
+    layout="centered",
+    initial_sidebar_state="collapsed"
 )
 
-
-# Enhanced CSS styling
+# Dark minimal CSS
 st.markdown("""
     <style>
-        .main { padding: 1.5rem; }
-        .stApp { 
-            background: linear-gradient(135deg, #f6f9fc 0%, #f0f4f8 100%);
+        /* ── Global dark background ── */
+        .stApp {
+            background-color: #0e1117;
+            color: #fafafa;
         }
-        
-        .main-header {
-            background: linear-gradient(90deg, #1a365d 0%, #2563eb 100%);
-            color: white;
-            padding: 2rem 3rem;
-            border-radius: 15px;
-            margin-bottom: 2rem;
-            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+
+        /* ── Hide default Streamlit header/footer ── */
+        #MainMenu, footer, header { visibility: hidden; }
+
+        /* ── Main content padding ── */
+        .block-container {
+            padding-top: 3rem;
+            padding-bottom: 3rem;
+            max-width: 760px;
         }
-        
-        .main-header h1 {
-            font-size: 2.5rem;
-            margin-bottom: 0.5rem;
+
+        /* ── Title ── */
+        .app-title {
+            font-size: 2.2rem;
+            font-weight: 700;
+            color: #ffffff;
+            margin-bottom: 0.25rem;
+            line-height: 1.2;
+        }
+
+        /* ── Section headers ── */
+        .section-header {
+            font-size: 1rem;
             font-weight: 600;
-            color: white;
+            color: #a0aec0;
+            margin: 1.5rem 0 0.75rem 0;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
         }
-        
-        .main-header p {
-            font-size: 1.1rem;
-            opacity: 0.9;
-        }
-        
-        .content-card {
-            background-color: white;
-            padding: 1.5rem;
-            border-radius: 12px;
-            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-            border: 1px solid #e5e7eb;
-            margin-bottom: 1.5rem;
-        }
-        
-        .results-header {
-            font-size: 1.25rem;
-            color: #1f2937;
-            margin-bottom: 1rem;
-            padding-bottom: 0.5rem;
-            border-bottom: 2px solid #e5e7eb;
-        }
-        
-        .table-selector {
-            background-color: #f8fafc;
-            padding: 1rem;
-            border-radius: 8px;
-            margin-bottom: 1rem;
-        }
-        
-        .stTabs [data-baseweb="tab-list"] {
-            gap: 1rem;
-            background-color: #f8fafc;
+
+        /* ── File uploader ── */
+        [data-testid="stFileUploader"] {
+            background-color: #1a1f2e;
+            border: 1.5px dashed #2d3748;
+            border-radius: 10px;
             padding: 0.5rem;
-            border-radius: 8px;
         }
-        
+        [data-testid="stFileUploader"]:hover {
+            border-color: #4a5568;
+        }
+
+        /* ── Info / success / warning boxes ── */
+        [data-testid="stAlert"] {
+            background-color: #1a1f2e;
+            border-radius: 8px;
+            border: 1px solid #2d3748;
+        }
+
+        /* ── Dataframe ── */
+        [data-testid="stDataFrame"] {
+            border-radius: 8px;
+            overflow: hidden;
+        }
+
+        /* ── Tabs ── */
+        .stTabs [data-baseweb="tab-list"] {
+            background-color: #1a1f2e;
+            border-radius: 8px;
+            padding: 4px;
+            gap: 4px;
+        }
         .stTabs [data-baseweb="tab"] {
-            color: #4b5563;
-            font-weight: 500;
-            padding: 0.5rem 1.5rem;
+            color: #a0aec0;
             border-radius: 6px;
+            padding: 6px 20px;
+            font-weight: 500;
         }
-        
         .stTabs [data-baseweb="tab"][aria-selected="true"] {
-            background-color: #2563eb;
-            color: white;
+            background-color: #2d3748;
+            color: #ffffff;
         }
-        
-        .guide-section {
-            background-color: white;
-            padding: 2rem;
-            border-radius: 12px;
-            margin-bottom: 1.5rem;
-        }
-        
-        .guide-header {
-            color: #1a365d;
-            font-size: 1.5rem;
-            margin-bottom: 1rem;
-            border-bottom: 2px solid #e5e7eb;
-            padding-bottom: 0.5rem;
-        }
-        
-        .guide-subheader {
-            color: #2563eb;
-            font-size: 1.2rem;
-            margin: 1.5rem 0 0.5rem 0;
-        }
-        
-        .guide-text {
-            color: #4b5563;
-            line-height: 1.6;
-            margin-bottom: 1rem;
-        }
-        
-        .feature-card {
-            background-color: #f8fafc;
-            padding: 1rem;
+
+        /* ── Buttons ── */
+        .stDownloadButton > button {
+            background-color: #1a1f2e;
+            border: 1px solid #2d3748;
+            color: #e2e8f0;
             border-radius: 8px;
-            margin-bottom: 1rem;
-            border-left: 4px solid #2563eb;
+            font-weight: 500;
+            width: 100%;
         }
-        
-        .step-container {
-            display: flex;
-            align-items: flex-start;
-            margin-bottom: 1rem;
+        .stDownloadButton > button:hover {
+            background-color: #2d3748;
+            border-color: #4a5568;
         }
-        
-        .step-number {
-            background-color: #2563eb;
-            color: white;
-            width: 24px;
-            height: 24px;
-            border-radius: 12px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin-right: 1rem;
-            flex-shrink: 0;
-        }
-        
-        .tech-details {
-            background-color: #f0f9ff;
-            padding: 1rem;
+
+        /* ── Selectbox ── */
+        [data-testid="stSelectbox"] > div > div {
+            background-color: #1a1f2e;
+            border: 1px solid #2d3748;
             border-radius: 8px;
-            margin: 1rem 0;
+            color: #e2e8f0;
+        }
+
+        /* ── Spinner ── */
+        .stSpinner > div {
+            border-top-color: #63b3ed !important;
+        }
+
+        /* ── Divider ── */
+        hr {
+            border-color: #2d3748;
+        }
+
+        /* ── Code blocks ── */
+        .stCode {
+            background-color: #1a1f2e !important;
         }
     </style>
 """, unsafe_allow_html=True)
 
-
-# Sidebar with guide content
-with st.sidebar:
-    st.divider()
-    st.markdown('<h2 class="guide-header">📚 User Guide</h2>', unsafe_allow_html=True)
-    
-    # Quality Settings Section
-    st.markdown('<h3 class="guide-subheader">⚙️ Quality Settings</h3>', unsafe_allow_html=True)
-    st.markdown("""
-        <div class="feature-card">
-            <strong>🚀 Performance Modes:</strong>
-        </div>
-    """, unsafe_allow_html=True)
-    
-    quality_mode = st.radio(
-        "Select Quality Mode:",
-        options=["Maximum Accuracy (Slower)", "Balanced", "Fast"],
-        index=0,
-        help="Higher quality = better accuracy but slower processing"
-    )
-    
-    if quality_mode == "Maximum Accuracy (Slower)":
-        st.session_state.upscale = True
-        st.session_state.target_dpi = 300
-        st.session_state.preprocess = True
-        st.info("🔬 Ultra-precise mode: 2-3x processing time, 99%+ accuracy")
-    elif quality_mode == "Balanced":
-        st.session_state.upscale = True
-        st.session_state.target_dpi = 200
-        st.session_state.preprocess = True
-        st.info("⚖️ Balanced mode: Good speed and accuracy")
-    else:
-        st.session_state.upscale = False
-        st.session_state.target_dpi = 96
-        st.session_state.preprocess = False
-        st.info("⚡ Fast mode: Quickest processing, good for high-quality images")
-    
-    st.divider()
-    
-    st.markdown('<h3 class="guide-subheader">🎯 How It Works</h3>', unsafe_allow_html=True)
-    st.markdown("""
-        <div class="guide-text">
-            This tool uses advanced computer vision and machine learning techniques to:
-            <ul>
-                <li>Intelligently upscale images to 300 DPI for optimal OCR</li>
-                <li>Detect and locate multiple tables in document images</li>
-                <li>Extract structured data from each detected table</li>
-                <li>Convert the data into easily manageable formats</li>
-            </ul>
-        </div>
-    """, unsafe_allow_html=True)
-    
-    st.markdown('<h3 class="guide-subheader">📝 Usage Instructions</h3>', unsafe_allow_html=True)
-    
-    st.markdown("""
-        <div class="step-container">
-            <div class="step-number">1</div>
-            <div class="guide-text">Upload a document image containing one or more tables (PNG, JPG, or JPEG format)</div>
-        </div>
-        
-        <div class="step-container">
-            <div class="step-number">2</div>
-            <div class="guide-text">The tool will automatically detect and highlight all tables in your image</div>
-        </div>
-        
-        <div class="step-container">
-            <div class="step-number">3</div>
-            <div class="guide-text">Select which table to view from the dropdown menu</div>
-        </div>
-        
-        <div class="step-container">
-            <div class="step-number">4</div>
-            <div class="guide-text">View both raw and enhanced versions of the extracted data</div>
-        </div>
-        
-        <div class="step-container">
-            <div class="step-number">5</div>
-            <div class="guide-text">Download the results in CSV format for further use</div>
-        </div>
-    """, unsafe_allow_html=True)
-    
-    st.markdown('<h3 class="guide-subheader">💡 Best Practices</h3>', unsafe_allow_html=True)
-    st.markdown("""
-        <div class="feature-card">
-            <strong>For Best Results:</strong>
-            <ul>
-                <li>Use clear, high-resolution images</li>
-                <li>Ensure tables have well-defined borders</li>
-                <li>Avoid skewed or rotated images</li>
-                <li>Make sure text is clearly readable</li>
-                <li>Keep tables well-separated in multi-table images</li>
-            </ul>
-        </div>
-    """, unsafe_allow_html=True)
-    
-    with st.expander("🔧 Technical Details"):
-        st.markdown("""
-            <div class="tech-details">
-                <p><strong>Algorithm Overview:</strong></p>
-                <ul>
-                    <li>Uses YOLO-based computer vision for multi-table detection</li>
-                    <li>Employs PaddleOCR for text extraction</li>
-                    <li>Implements intelligent cell segmentation and alignment</li>
-                    <li>Applies post-processing for enhanced accuracy</li>
-                    <li>Supports extraction of multiple tables from single image</li>
-                </ul>
-            </div>
-        """, unsafe_allow_html=True)
-    
-    st.markdown('<h3 class="guide-subheader">🔗 Connect with Me</h3>', unsafe_allow_html=True)
-    st.markdown("""
-        <div class="guide-text" style="font-size: 1rem;">
-            If you encounter any issues or have questions, feel free to reach out:
-            <a href="https://github.com/Sudhanshu1304" target="_blank" style="text-decoration: none;">
-                <img src="https://img.icons8.com/ios-filled/20/000000/github.png" alt="GitHub" style="vertical-align: middle; margin-right: 5px;"/>
-                GitHub
-            </a> | 
-            <a href="https://www.linkedin.com/in/sudhanshu-pandey-847448193/" target="_blank" style="text-decoration: none;">
-                <img src="https://img.icons8.com/ios-filled/20/000000/linkedin.png" alt="LinkedIn" style="vertical-align: middle; margin-right: 5px;"/>
-                LinkedIn
-            </a> | 
-            <a href="https://medium.com/@sudhanshu.dpandey" target="_blank" style="text-decoration: none;">
-                <img src="https://img.icons8.com/ios-filled/20/000000/medium-logo.png" alt="Medium" style="vertical-align: middle; margin-right: 5px;"/>
-                Medium
-            </a>
-        </div>
-    """, unsafe_allow_html=True)
-
-
-# Initialize session state
+# ── Session state ─────────────────────────────────────────────────────────────
 if 'is_expanded' not in st.session_state:
     st.session_state.is_expanded = False
 if 'selected_table_idx' not in st.session_state:
@@ -333,114 +274,145 @@ if 'target_dpi' not in st.session_state:
 if 'preprocess' not in st.session_state:
     st.session_state.preprocess = True
 
+# ── Title ─────────────────────────────────────────────────────────────────────
+st.markdown('<p class="app-title">Advanced Table Detection and OCR</p>', unsafe_allow_html=True)
 
-# Title and description
-st.markdown("""
-    <div class="main-header">
-        <h1>📊 Table Extraction Tool</h1>
-        <p>Upload an image containing tables and instantly convert them into structured data formats. Supports multiple tables!</p>
-    </div>
-""", unsafe_allow_html=True)
-
-
-# File upload section
-uploaded_file = st.file_uploader("Upload your document image", type=['png', 'jpg', 'jpeg'])
+# ── File upload ───────────────────────────────────────────────────────────────
+uploaded_file = st.file_uploader(
+    "Upload an image or PDF containing table(s)",
+    type=['png', 'jpg', 'jpeg', 'pdf']
+)
 
 # Process the uploaded file
 if uploaded_file is not None:
-    with st.spinner('🔄 Processing your image...'):
-        with tempfile.NamedTemporaryFile(delete=False, suffix='.jpg') as tmp_file:
+    is_pdf = uploaded_file.name.lower().endswith('.pdf')
+
+    with st.spinner('🔄 Processing your document...'):
+        # ── Save upload to a temp file ────────────────────────────────────────
+        suffix = '.pdf' if is_pdf else '.jpg'
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp_file:
             tmp_file.write(uploaded_file.getvalue())
             temp_path = tmp_file.name
 
         try:
-            image = Image.open(uploaded_file)
-            table_data, bboxes = process_image(temp_path)
-            
+            # ── Convert PDF pages → temp image files ─────────────────────────
+            if is_pdf:
+                st.info("📄 PDF detected — converting pages to images...")
+                pdf_page_images = convert_pdf_to_images(temp_path, dpi=200)
+                num_pages = len(pdf_page_images)
+                st.info(f"📑 Found {num_pages} page(s). Scanning for tables...")
+
+                # Save each page as a temp jpg and run detection
+                page_temp_paths = []
+                for i, page_img in enumerate(pdf_page_images):
+                    with tempfile.NamedTemporaryFile(delete=False, suffix='.jpg') as pf:
+                        page_img.save(pf.name, 'JPEG', quality=95)
+                        page_temp_paths.append(pf.name)
+
+                # Collect results from all pages
+                all_table_data = []
+                all_bboxes     = []
+                page_images    = []  # PIL image per page that had tables
+                page_indices   = []  # which page number each result came from
+
+                for page_idx, (page_path, page_img) in enumerate(
+                    zip(page_temp_paths, pdf_page_images)
+                ):
+                    td, bx = process_image(page_path)
+                    if td:
+                        all_table_data.extend(td)
+                        all_bboxes.extend(bx)
+                        page_images.append(page_img)
+                        page_indices.extend([page_idx + 1] * len(td))
+
+                # Cleanup page temp files
+                for p in page_temp_paths:
+                    try: os.unlink(p)
+                    except: pass
+
+                # Use first page with tables for the preview image
+                preview_image = page_images[0] if page_images else pdf_page_images[0]
+                table_data = all_table_data
+                bboxes = all_bboxes
+
+            else:
+                # ── Standard image path ───────────────────────────────────────
+                preview_image = Image.open(uploaded_file)
+                table_data, bboxes = process_image(temp_path)
+                page_indices = [1] * len(table_data)
+
+            # ── Display results ───────────────────────────────────────────────
             if not table_data or len(table_data) == 0:
-                st.error("❌ No tables detected in the image. Please upload an image containing tables.")
+                st.error("❌ No tables detected. Please upload a document containing tables.")
             else:
                 num_tables = len(table_data)
                 st.success(f"✅ Successfully detected {num_tables} table(s)!")
-                
-                # Store all table data
+
+                # AUTO-SAVE TO EXCEL
+                try:
+                    saved_path = save_tables_to_excel(table_data, uploaded_file.name)
+                    st.info(
+                        f"💾 **Auto-saved to Excel:** `{saved_path}`  \n"
+                        f"Each table has a *Raw* sheet and an *Enhanced* sheet."
+                    )
+                except Exception as save_err:
+                    st.warning(f"⚠️ Could not auto-save Excel file: {save_err}")
+
+                # Store state
                 st.session_state.all_tables = table_data
-                st.session_state.bboxes = bboxes
-                
-                # Draw all bounding boxes
-                marked_image = draw_bounding_boxes(image, bboxes)
+                st.session_state.bboxes     = bboxes
+
+                # Draw bounding boxes on preview image
+                marked_image = draw_bounding_boxes(preview_image, bboxes if not is_pdf else
+                    [bboxes[i] for i, pi in enumerate(page_indices) if pi == page_indices[0]])
                 st.session_state.marked_image = marked_image
-                
-                # Display image with all tables highlighted
+
                 st.divider()
-                st.markdown('<h3 class="results-header">📍 Detected Tables</h3>', unsafe_allow_html=True)
+                st.markdown("**📍 Detected Tables**")
                 st.image(marked_image, use_container_width=True)
-                
+
                 # Table selector
                 st.divider()
                 if num_tables > 1:
-                    st.markdown('<h3 class="results-header">🔍 Select Table to View</h3>', unsafe_allow_html=True)
+                    st.markdown("**🔍 Select Table to View**")
+                    label_fn = (
+                        (lambda x: f"Table {x+1} (Page {page_indices[x]})")
+                        if is_pdf else
+                        (lambda x: f"Table {x+1}")
+                    )
                     selected_table = st.selectbox(
                         "Choose a table:",
                         options=list(range(num_tables)),
-                        format_func=lambda x: f"Table {x + 1}",
+                        format_func=label_fn,
                         key="table_selector"
                     )
                     st.session_state.selected_table_idx = selected_table
                 else:
                     st.session_state.selected_table_idx = 0
-                
-                # Get selected table data
-                raw_df, cleaned_df = table_data[st.session_state.selected_table_idx]
-                
-                # Display selected table data
-                st.divider()
-                st.markdown(f'<h3 class="results-header">📄 Table {st.session_state.selected_table_idx + 1} - Extracted Data</h3>', unsafe_allow_html=True)
-                
-                tabs = st.tabs(["🔢 Raw Data", "✨ Enhanced Data ⭐"])
-                
-                with tabs[0]:
-                    st.dataframe(raw_df, use_container_width=True, height=600)
-                
-                    st.markdown("### 📋 Copy HTML Table")
-                    html_raw = raw_df.to_html(index=False)
-                    st.markdown("""
-                        <div style="background-color: #f8fafc; padding: 0.5rem; border-radius: 8px; margin-bottom: 0.5rem;">
-                            <p style="margin: 0; color: #475569; font-size: 0.9rem;">
-                                ℹ️ This HTML can be copied and used directly in websites, LLM prompts, or other applications.
-                            </p>
-                        </div>
-                    """, unsafe_allow_html=True)
-                    st.markdown('<div style="max-height: 150px; overflow-y: auto; border-radius: 8px;">', unsafe_allow_html=True)
-                    st.code(html_raw, language="html")
-                    st.markdown("</div>", unsafe_allow_html=True)
-                
-                with tabs[1]:
-                    st.markdown("""
-                        <div style="background-color: #f0f9ff; padding: 1rem; border-radius: 8px; margin-bottom: 1rem;">
-                            <p style="margin: 0; color: #1e40af;">
-                                ⭐ This is our enhanced version of the table with improved formatting and structure.
-                            </p>
-                        </div>
-                    """, unsafe_allow_html=True)
-                    st.dataframe(cleaned_df, use_container_width=True, height=600)
-                    
-                    st.markdown("### 📋 Copy HTML Table")
-                    html_enhanced = cleaned_df.to_html(index=False)
-                    st.markdown("""
-                        <div style="background-color: #f8fafc; padding: 0.5rem; border-radius: 8px; margin-bottom: 0.5rem;">
-                            <p style="margin: 0; color: #475569; font-size: 0.9rem;">
-                                ℹ️ This HTML can be copied and used directly in websites, LLM prompts, or other applications.
-                            </p>
-                        </div>
-                    """, unsafe_allow_html=True)
-                    st.markdown('<div style="max-height: 150px; overflow-y: auto; border-radius: 8px;">', unsafe_allow_html=True)
-                    st.code(html_enhanced, language="html")
-                    st.markdown("</div>", unsafe_allow_html=True)
 
-                # Download section
+                raw_df, cleaned_df = table_data[st.session_state.selected_table_idx]
+
                 st.divider()
-                st.markdown(f'<h3 class="results-header">💾 Download Table {st.session_state.selected_table_idx + 1}</h3>', unsafe_allow_html=True)
+                st.markdown(f"**📄 Table {st.session_state.selected_table_idx + 1} — Extracted Data**")
+
+                tabs = st.tabs(["🔢 Raw Data", "✨ Enhanced Data"])
+
+                with tabs[0]:
+                    st.dataframe(raw_df, use_container_width=True, height=400)
+                    st.markdown("**Copy HTML**")
+                    html_raw = raw_df.to_html(index=False)
+                    st.code(html_raw, language="html")
+
+                with tabs[1]:
+                    st.caption("Enhanced version with improved formatting and structure.")
+                    st.dataframe(cleaned_df, use_container_width=True, height=400)
+                    st.markdown("**Copy HTML**")
+                    html_enhanced = cleaned_df.to_html(index=False)
+                    st.code(html_enhanced, language="html")
+
+                # Download single table
+                st.divider()
+                st.markdown(f"**💾 Download Table {st.session_state.selected_table_idx + 1}**")
                 download_cols = st.columns([1, 0.1, 1])
 
                 with download_cols[0]:
@@ -464,47 +436,39 @@ if uploaded_file is not None:
                         use_container_width=True,
                         key=f"enhanced_download_{st.session_state.selected_table_idx}"
                     )
-                
-                # Download all tables option
+
+                # Download all tables
                 if num_tables > 1:
                     st.divider()
-                    st.markdown('<h3 class="results-header">📦 Download All Tables</h3>', unsafe_allow_html=True)
-                    
-                    # Create combined CSV for all tables
-                    all_tables_raw = []
-                    all_tables_enhanced = []
-                    
+                    st.markdown("**📦 Download All Tables**")
+
+                    all_tables_raw, all_tables_enhanced = [], []
                     for idx, (raw, enhanced) in enumerate(table_data):
-                        # Add table identifier column
-                        raw_copy = raw.copy()
+                        raw_copy      = raw.copy()
                         enhanced_copy = enhanced.copy()
-                        raw_copy.insert(0, 'Table_Number', f'Table {idx + 1}')
-                        enhanced_copy.insert(0, 'Table_Number', f'Table {idx + 1}')
+                        label = f"Table {idx+1} (Page {page_indices[idx]})" if is_pdf else f"Table {idx+1}"
+                        raw_copy.insert(0, 'Table_Number', label)
+                        enhanced_copy.insert(0, 'Table_Number', label)
                         all_tables_raw.append(raw_copy)
                         all_tables_enhanced.append(enhanced_copy)
-                    
-                    import pandas as pd
-                    combined_raw = pd.concat(all_tables_raw, ignore_index=True)
-                    combined_enhanced = pd.concat(all_tables_enhanced, ignore_index=True)
-                    
+
+                    combined_raw      = pd.concat(all_tables_raw,      ignore_index=True)
+                    combined_enhanced = pd.concat(all_tables_enhanced,  ignore_index=True)
+
                     download_all_cols = st.columns([1, 0.1, 1])
-                    
                     with download_all_cols[0]:
-                        csv_all_raw = combined_raw.to_csv(index=False)
                         st.download_button(
                             label=f"📥 Download All {num_tables} Tables (Raw)",
-                            data=csv_all_raw,
+                            data=combined_raw.to_csv(index=False),
                             file_name="all_tables_raw_data.csv",
                             mime="text/csv",
                             use_container_width=True,
                             key="all_raw_download"
                         )
-                    
                     with download_all_cols[2]:
-                        csv_all_enhanced = combined_enhanced.to_csv(index=False)
                         st.download_button(
                             label=f"📥 Download All {num_tables} Tables (Enhanced) ⭐",
-                            data=csv_all_enhanced,
+                            data=combined_enhanced.to_csv(index=False),
                             file_name="all_tables_enhanced_data.csv",
                             mime="text/csv",
                             use_container_width=True,
@@ -512,11 +476,9 @@ if uploaded_file is not None:
                         )
 
         except Exception as e:
-            st.error(f"❌ Error processing image: {str(e)}")
+            st.error(f"❌ Error processing document: {str(e)}")
             st.error(f"Details: {traceback.format_exc()}")
-        
+
         finally:
-            try:
-                os.unlink(temp_path)
-            except Exception as e:
-                st.warning(f"⚠️ Error removing temporary file: {str(e)}")
+            try: os.unlink(temp_path)
+            except: pass

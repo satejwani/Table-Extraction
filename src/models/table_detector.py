@@ -27,7 +27,8 @@ class TableDetector:
             confidence: Confidence threshold for detection
             iou_threshold: IoU threshold for NMS
         """
-        self.model_path = 'src/models/table-detection-and-extraction.pt'
+        # self.model_path = 'src/models/table-detection-and-extraction.pt'
+        self.model_path = 'src/models/best.pt'   # Added
         self.model = YOLO(str(self.model_path))
         self.min_conf = confidence
         self.iou = iou_threshold
